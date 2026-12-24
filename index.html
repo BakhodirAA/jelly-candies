@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Желейный сбор</title>
+<meta name="claude:search" content="Желейный сбор: браузерная головоломка, где нажимают на группы желейных конфет одного цвета, пока сверху падают новые ряды. Есть цепные реакции и бомбы.">
+<style>
+:root{box-sizing:border-box;--bg:#000;--ink:#fff;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);color-scheme:dark}
+*{box-sizing:border-box;touch-action:none}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:600 16px ui-rounded,"SF Pro Rounded",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px;user-select:none}
+header{width:100%;max-width:420px;display:flex;justify-content:space-between;align-items:baseline}
+#score{font-size:40px;font-weight:800}
+#info{width:100%;max-width:420px;min-height:40px}
+#box{flex:1;min-height:0;width:100%;display:flex;justify-content:center;align-items:center}
+canvas{touch-action:none;cursor:grab}
+button{font:inherit;border:0;border-radius:99px;padding:8px 18px;background:var(--ink);color:var(--bg)}
+h1 span{display:inline-block;animation:dance 2s ease-in-out infinite}
+h1 span:nth-child(2){animation-delay:.12s}h1 span:nth-child(3){animation-delay:.24s}h1 span:nth-child(4){animation-delay:.36s}h1 span:nth-child(5){animation-delay:.48s}h1 span:nth-child(6){animation-delay:.6s}h1 span:nth-child(7){animation-delay:.72s}h1 span:nth-child(8){animation-delay:.84s}
+@keyframes dance{0%,50%,100%{transform:none}15%{transform:translateY(-10px) rotate(-18deg) scale(1.2)}30%{transform:translateY(3px) rotate(14deg)}75%{transform:rotateY(360deg)}}
+@media(prefers-reduced-motion:reduce){h1 span{animation:none}}
+.fly{position:fixed;left:50%;top:50%;width:28px;height:28px;border-radius:9px;pointer-events:none;z-index:5}
+</style>
+</head>
+<body>
+<h1 aria-label="Bakhodir" style="margin:0;font-size:36px;font-weight:900"><span style="color:#ff007f">B</span><span style="color:#ffc200">a</span><span style="color:#00d4ff">k</span><span style="color:#0073ff">h</span><span style="color:#ad00ff">o</span><span style="color:#ff007f">d</span><span style="color:#ffc200">i</span><span style="color:#00d4ff">r</span></h1>
+<header><span id="score">0</span><button id="best" title="Обнулить рекорд"></button><button id="new">Заново</button></header>
+<div id="info" aria-live="polite"></div>
+<div id="box"><canvas id="c"></canvas></div>
+<script>
+// на экранах с широким охватом берём цвета P3, они насыщеннее обычных
+const P3=CSS.supports('color','color(display-p3 1 0 0)');
+const W=7,H=9,COL=P3?['color(display-p3 1 0 .5)','color(display-p3 1 .76 0)','color(display-p3 0 .95 .2)','color(display-p3 0 .45 1)','color(display-p3 .68 0 1)']:['#ff007f','#ffc200','#00f030','#0073ff','#ad00ff'],BOMB=9;
+const cv=document.getElementById('c'),g=cv.getContext('2d',{colorSpace:'display-p3'}),$=id=>document.getElementById(id);
+let grid,next,score,moves,busy,over,S=40,combo,best=0,ac,run=0;
+try{best=+localStorage.getItem('jelly-best')||0}catch(e){}
+const rnd=()=>Math.random()*(score>1000?5:4)|0;
+let pops=[];
+function popSound(n,k){
+ try{const o=ac.createOscillator(),v=ac.createGain(),t=ac.currentTime+n*.045,f=420*Math.pow(1.12,n+k*2);
+ o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(f*2.4,t+.08);
+ v.gain.setValueAtTime(.001,t);v.gain.exponentialRampToValueAtTime(.25,t+.01);v.gain.exponentialRampToValueAtTime(.001,t+.11);
+ o.connect(v).connect(ac.destination);o.start(t);o.stop(t+.12)}catch(e){}
+}
+const jelly=(c,y)=>({c,y,v:0,s:0,sv:0});
+function start(){
+ run++;score=0;moves=5;busy=false;over=false;
+ grid=[...Array(W)].map(()=>[...Array(5)].map((_,i)=>jelly(rnd(),i-3)));
+ next=[...Array(W)].map(rnd);hud();
+}
+function hud(msg){
+ $('score').textContent=score;$('best').textContent='Рекорд '+best;
+ $('info').textContent=msg||(over?'Стакан переполнен. Нажмите «Заново».':'');
+}
+function beep(n){
+ try{ac=ac||new AudioContext();const o=ac.createOscillator(),v=ac.createGain(),t=ac.currentTime;
+ o.frequency.setValueAtTime(260*Math.pow(1.19,n),t);o.frequency.exponentialRampToValueAtTime(520*Math.pow(1.19,n),t+.12);
+ v.gain.setValueAtTime(.15,t);v.gain.exponentialRampToValueAtTime(.001,t+.2);
+ o.connect(v).connect(ac.destination);o.start();o.stop(t+.2)}catch(e){}
+}
+// клетка: x — столбец, i — номер снизу
+function group(x,i){
+ const c=grid[x][i]?.c;if(c===undefined||c>=8)return[];
+ const seen=new Set([x+','+i]),a=[[x,i]];
+ for(const[p,q]of a)for(const[u,w]of[[p+1,q],[p-1,q],[p,q+1],[p,q-1]])
+  if(grid[u]?.[w]?.c===c&&!seen.has(u+','+w)){seen.add(u+','+w);a.push([u,w])}
+ return a;
+}
+function remove(cells){
+ const moved=new Set();
+ cells.forEach(([p,q],n)=>{pops.push({x:p,y:H-q,a:-n*3,txt:'+'+10*combo,c:grid[p][q].c});if(n<8)popSound(n,combo)});
+ for(let x=0;x<W;x++){
+  const dead=new Set(cells.filter(p=>p[0]===x).map(p=>p[1]));
+  let fell=false;
+  grid[x]=grid[x].filter((j,i)=>{if(dead.has(i)){fell=true;return false}if(fell)moved.add(j);return true});
+ }
+ score+=cells.length*10*combo;
+ return moved;
+}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function tap(x,i){
+ const j=grid[x]?.[i];if(!j||busy||over)return;
+ const id=run;let cells;
+ if(j.c===8){cells=grid.flatMap((c,u)=>c.map((_,w)=>[u,w]));boom()}
+ else if(j.c===BOMB){cells=[];for(let u=x-1;u<=x+1;u++)for(let w=i-1;w<=i+1;w++)if(grid[u]?.[w])cells.push([u,w])}
+ else cells=group(x,i);
+ if(cells.length<2){j.sv+=.12;beep(-5);return}
+ busy=true;combo=1;
+ const big=j.c<8&&cells.length>=6;
+ if(big){j.c=8;cells=cells.filter(([p,q])=>p!==x||q!==i)}
+ let moved=remove(cells);hud();
+ // цепь: упавшие конфеты, собравшиеся по 4+, лопаются сами
+ while(true){
+  await wait(220);if(id!==run)return;
+  let hit=null;
+  for(let u=0;u<W&&!hit;u++)for(let w=0;w<grid[u].length;w++){
+   if(!moved.has(grid[u][w]))continue;
+   const a=group(u,w);if(a.length>=4){hit=a;break}
+  }
+  if(!hit)break;
+  combo++;moved=remove(hit);hud('Цепная реакция ×'+combo);
+ }
+ moves--;
+ if(grid.every(c=>!c.length))grid=[...Array(W)].map(()=>[...Array(5)].map((_,i)=>jelly(rnd(),i-3)));
+ const stuck=!grid.some((c,u)=>c.some((q,w)=>q.c>=8||group(u,w).length>1));
+ if(moves<=0||stuck)drop();
+ if(score>best){best=score;try{localStorage.setItem('jelly-best',best)}catch(e){}}
+ busy=false;hud();
+}
+function drop(){
+ if(grid.some(c=>c.length>=H)){over=true;beep(-8);return}
+ grid.forEach((c,x)=>c.push(jelly(next[x],-1.5)));
+ next=next.map(()=>Math.random()<.05?8:rnd());moves=5;
+}
+function size(){
+ const b=$('box');S=Math.floor(Math.min(b.clientWidth/W,b.clientHeight/(H+1),60));
+ const d=devicePixelRatio||1;cv.width=S*W*d;cv.height=S*(H+1)*d;
+ cv.style.width=S*W+'px';cv.style.height=S*(H+1)+'px';g.setTransform(d,0,0,d,0,0);
+}
+let drag=null;
+cv.onpointerdown=e=>{
+ try{ac=ac||new AudioContext();ac.resume()}catch(e){}
+ if(busy||over||drag)return;
+ const r=cv.getBoundingClientRect(),x=(e.clientX-r.left)/S|0,i=H-((e.clientY-r.top)/S|0),j=grid[x]?.[i];
+ if(!j)return;
+ drag={j,x,i,sx:e.clientX,sy:e.clientY,fx:x,fy:H-i,n:0,live:false};cv.setPointerCapture(e.pointerId);
+};
+cv.onpointermove=e=>{const d=drag;if(!d)return;
+ if(grid[d.x][d.i]!==d.j){drag=null;return}
+ if(Math.hypot(e.clientX-d.sx,e.clientY-d.sy)>8)d.live=true;
+ if(!d.live)return;
+ const r=cv.getBoundingClientRect();
+ d.fx=Math.max(0,Math.min(W-1,(e.clientX-r.left)/S-.5));
+ d.fy=Math.max(1,Math.min(H,(e.clientY-r.top)/S-.5));
+ for(let k=0;k<12;k++){
+  const a=d.fx-d.x,b=d.fy-(H-d.i),h=Math.abs(a)>Math.abs(b);
+  if(Math.max(Math.abs(a),Math.abs(b))<.55||!swap(d,h?Math.sign(a):0,h?0:-Math.sign(b)))break;
+ }
+};
+cv.onpointerup=cv.onpointercancel=e=>{
+ const d=drag;drag=null;if(!d||grid[d.x][d.i]!==d.j)return;
+ if(!d.live){if(e.type==='pointerup')tap(d.x,d.i);return}
+ d.j.ox=d.fx-d.x;d.j.y=Math.min(d.fy,H-d.i);
+ if(d.n){if(--moves<=0)drop();hud()}
+};
+function swap(d,di,dw){
+ const x=d.x,i=d.i,u=x+di,w=i+dw;
+ if(u<0||u>=W||w<0||w>=H)return false;
+ const a=d.j,b=grid[u][w];
+ if(b){grid[u][w]=a;grid[x][i]=b;b.y=H-i;b.ox=u-x;b.oy=i-w;b.sv+=.08;d.x=u;d.i=w}
+ else if(di){grid[x].splice(i,1);grid[u].push(a);d.x=u;d.i=grid[u].length-1}
+ else return false;
+ a.y=H-d.i;d.n++;beep(-2);return true;
+}
+function blob(x,y,c,s){
+ const w=S*.9*(1+s),h=S*.9*(1-s),cx=x*S+S/2,bottom=(y+1)*S-S*.05;
+ g.fillStyle=c===8?'#00d8ff':COL[c];
+ const beat=Math.abs(Math.sin(performance.now()/300));
+ if(c===8){g.shadowColor='#8ff';g.shadowBlur=S*(.25+beat*.45)}
+ g.beginPath();g.roundRect(cx-w/2,bottom-h,w,h,S*.32);g.fill();g.shadowBlur=0;
+ const shade=g.createLinearGradient(0,bottom-h,0,bottom);
+ shade.addColorStop(.45,'#0000');shade.addColorStop(1,c===8?'#0000':'#0006');g.fillStyle=shade;g.fill();
+ g.fillStyle='#ffffff80';g.beginPath();g.ellipse(cx-w*.2,bottom-h*.73,w*.17,h*.1,-.5,0,7);g.fill();
+ if(c===BOMB){g.fillStyle='#000';g.font=`800 ${S*.5}px system-ui`;g.textAlign='center';g.fillText('✸',cx,bottom-h*.3)}
+ if(c===8){
+  g.save();g.translate(cx,bottom-h/2);g.rotate(Math.sin(performance.now()/350)*.4);
+  g.font=`800 ${S*(.68+beat*.14)}px system-ui`;g.textAlign='center';g.textBaseline='middle';
+  g.lineWidth=S*.09;g.strokeStyle='#003a66';g.strokeText('★',0,0);g.fillStyle='#fff';g.fillText('★',0,0);g.restore();
+ }
+}
+function boom(){
+ for(let n=0;n<70;n++){
+  const e=document.createElement('i'),a=Math.random()*6.28,r=(.3+Math.random()*.7)*Math.max(innerWidth,innerHeight);
+  e.className='fly';e.style.background=COL[n%5];document.body.append(e);
+  e.animate([{transform:'translate(-50%,-50%) scale(.2)'},{transform:`translate(-50%,-50%) translate(${Math.cos(a)*r}px,${Math.sin(a)*r}px) scale(${3+Math.random()*5}) rotate(${Math.random()*720}deg)`,opacity:0}],
+   {duration:900+Math.random()*700,delay:Math.random()*250,easing:'cubic-bezier(.5,0,.9,.6)',fill:'both'}).onfinish=()=>e.remove();
+ }
+}
+function frame(t){
+ g.clearRect(0,0,S*W,S*(H+1));
+ g.strokeStyle='#2a2a2a';g.beginPath();g.roundRect(.5,S,S*W-1,S*H-1,S*.3);g.stroke();
+ g.globalAlpha=.55;next.forEach((c,x)=>blob(x,.0,c,.22));g.globalAlpha=1;
+ grid.forEach((col,x)=>col.forEach((j,i)=>{
+  const to=H-i; // строка на экране, 0 — превью
+  if(j.y<to){j.v+=.008;j.y+=j.v;if(j.y>=to){j.y=to;j.sv+=j.v*.35;j.v=0}}
+  j.sv=(j.sv-j.s*.18)*.86;j.s+=j.sv;
+  j.ox=(j.ox||0)*.6;j.oy=(j.oy||0)*.6;
+  const on=music&&!over&&ac?.state==='running'&&!matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const ph=on?(step+Math.min(1,(t-stepAt)/150))*Math.PI/4:0,hop=on?Math.abs(Math.sin(ph)):0;
+  if(j!==drag?.j)blob(x+j.ox+(on?Math.sin(ph+(x+i)%2*Math.PI)*.04:0),j.y+j.oy-((x+i)%2?hop:1-hop)*(on?.07:0),j.c,Math.max(-.25,Math.min(.25,j.s+Math.sin(t/400+x+i)*.012+(on?(hop-.5)*.09:0))));
+ }));
+ if(drag)blob(drag.fx,drag.fy,drag.j.c,-.08);
+ pops=pops.filter(p=>++p.a<45);
+ for(const p of pops){
+  if(p.a<0)continue;
+  g.globalAlpha=1-p.a/45;g.fillStyle=p.c>=8?'#00c8ff':COL[p.c];
+  const cx=p.x*S+S/2,cy=p.y*S+S/2;
+  for(let k=0;k<6&&p.a<18;k++){g.beginPath();g.arc(cx+Math.cos(k)*p.a*S*.05,cy+Math.sin(k)*p.a*S*.05,S*.07,0,7);g.fill()}
+  g.font=`800 ${S*.42}px system-ui`;g.textAlign='center';g.fillText(p.txt,cx,cy-p.a*S*.035);
+ }
+ g.globalAlpha=1;
+ requestAnimationFrame(frame);
+}
+let armed=false;
+$('best').onclick=()=>{
+ if(!armed){armed=true;hud('Нажмите на рекорд ещё раз, чтобы обнулить.');setTimeout(()=>{if(armed){armed=false;hud()}},3000);return}
+ armed=false;best=0;try{localStorage.removeItem('jelly-best')}catch(e){}
+ hud('Рекорд обнулён.');
+};
+let music=true,step=0,stepAt=0;
+const tune=[0,4,7,12,null,7,9,7, 4,null,4,7,9,12,7,null, 5,9,12,17,null,12,14,12, 7,11,14,11,12,null,12,null];
+function tone(f,len,vol,type='square',to=f){
+ const o=ac.createOscillator(),v=ac.createGain(),t=ac.currentTime;
+ o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(to,t+len);
+ v.gain.setValueAtTime(.001,t);v.gain.exponentialRampToValueAtTime(vol,t+.02);v.gain.exponentialRampToValueAtTime(.001,t+len);
+ o.connect(v).connect(ac.destination);o.start(t);o.stop(t+len);
+}
+setInterval(()=>{
+ if(!music||document.hidden||!ac||ac.state!=='running')return;
+ const n=tune[step%32],b=[131,131,175,196][(step>>3)%4];
+ if(n!==null)tone(523*Math.pow(2,n/12),.12,.035);
+ if(step%2===0)tone(step%4?b*2:b,.15,.12,'triangle');
+ if(step%4===0)tone(150,.12,.2,'sine',45);
+ if(step%4===2)tone(5000,.03,.02);
+ step++;stepAt=performance.now();
+},150);
+// второй палец может нажимать на конфеты; если он двигается, это щипок, и мы его не слушаем
+let second=null;
+const down=cv.onpointerdown,move=cv.onpointermove,up=cv.onpointerup;
+cv.onpointerdown=e=>{
+ if(drag){
+  if(!second){const r=cv.getBoundingClientRect(),x=(e.clientX-r.left)/S|0,i=H-((e.clientY-r.top)/S|0);
+   second={id:e.pointerId,sx:e.clientX,sy:e.clientY,x,i,j:grid[x]?.[i],pinch:false};cv.setPointerCapture(e.pointerId)}
+  return;
+ }
+ down(e);if(drag)drag.id=e.pointerId;
+};
+cv.onpointermove=e=>{
+ if(second&&e.pointerId===second.id){
+  if(Math.hypot(e.clientX-second.sx,e.clientY-second.sy)>12){
+   second.pinch=true;
+   if(drag){const d=drag;drag=null;if(d.n&&--moves<=0){drop();hud()}}
+  }
+  return;
+ }
+ if(drag&&e.pointerId===drag.id&&!second)move(e);
+};
+cv.onpointerup=cv.onpointercancel=e=>{
+ if(second&&e.pointerId===second.id){
+  const s=second;second=null;
+  if(e.type==='pointerup'&&!s.pinch&&s.j&&grid[s.x][s.i]===s.j)tap(s.x,s.i);
+  return;
+ }
+ if(drag&&e.pointerId===drag.id)up(e);
+};
+for(const ev of['gesturestart','gesturechange','touchmove'])document.addEventListener(ev,e=>e.preventDefault(),{passive:false});
+$('new').onclick=start;
+new ResizeObserver(size).observe($('box'));
+start();size();requestAnimationFrame(frame);
+</script>
+</body>
+</html>
